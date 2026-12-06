@@ -1,3 +1,4 @@
+#define SDL_MAIN_USE_CALLBACKS 1  /* use the callbacks instead of main() */
 #include <SDL3/SDL.h>
 #include <SDL3/SDL_main.h>
 
@@ -10,7 +11,6 @@
 ⠀⠀⠘⠿⣿⣿⣶⡾⠋⠀⠀⠻⢿⣦⣀⣼⠿⠋⠀⠀⠴⠿⠿⠷⠄⠠⠾⠿⠿⠤⠀⡿⢷⣄⣀⣼⠿⠃⠀⠀⢿⣿⣷⡶⠆⠹⣿⣿⣷⠞⢻⣿⣷⡤⠠⠼⠿⠿⠦⠀⠴⠿⠿⠷⠄⠀⠸⢿⣿⣷⠶⢸⡿⣦⣄⣠⣾⠟⠁⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀
  */
 
-#define SDL_MAIN_USE_CALLBACKS 1  /* use the callbacks instead of main() */
 #define STACK_MAX 32 // More than this and: "Nice stackoverflow. Nerd."
 #define RAM_MAX 4096 // 4kbs of memory, pretty much nothing
 #define DISPLAY_WIDTH 64
