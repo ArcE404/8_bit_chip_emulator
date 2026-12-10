@@ -88,7 +88,8 @@ typedef struct {
 
 
 typedef enum {
-    JUMP = 0x00E0,
+    CLEAR_SCREEN = 0x00E0,
+    RETURN = 0x00EE
 } Instructions;
 
 /* ⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀
@@ -140,6 +141,11 @@ void initDisplay() {
         _display.pixels[i].x = i % DISPLAY_WIDTH * PIXEL_SIZE;
         _display.pixels[i].y = y * PIXEL_SIZE;
     }
+}
+
+void render() {
+    SDL_RenderClear(renderer);
+    SDL_RenderPresent(renderer);
 }
 
 /* ⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀
@@ -206,6 +212,39 @@ static void loadROM(const char* path) {
     fclose(file);
 }
 
+// fetch stage, we take 2 bytes from the memory and we return the 16 bits instruction, then we increase the PC by
+// 2 (this should be the only place where the increment should happen)
+uint16_t fetchInstruction() {
+    // Option 2: treat it as an error
+    if (chip8.pc + 1 >= RAM_MAX) {
+        fprintf(stderr, "Program Counter out of bounds, nerd: 0x%04X\n", chip8.pc);
+        exit(1);
+    }
+    /*
+    0x00A2  →  0000 0000 1010 0010
+    << 8
+    0xA200  →  1010 0010 0000 0000
+
+      1010 0010 0000 0000     (0xA200)
+    | 0000 0000 1111 0000     (0x00F0)
+    = 1010 0010 1111 0000     (0xA2F0)
+     */
+    const uint16_t instruction = (chip8.memory[chip8.pc] << 8) | chip8.memory[chip8.pc + 1];
+    chip8.pc += 2;
+    return instruction;
+}
+
+void decode_executeInstruction(const uint16_t inst) {
+    if (inst == CLEAR_SCREEN) {
+        SDL_SetRenderDrawColor(renderer, 0, 0, 0, 255);
+        return;
+    }
+
+    if (inst == RETURN) {
+        // to be implemented
+    }
+}
+
 /*⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀
 ⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠘⢿⣿⣿⡇⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀
 ⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⣿⣿⡇⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⢰⣶⣶⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀
@@ -233,13 +272,22 @@ SDL_AppResult SDL_AppInit(void **appstate, int argc, char *argv[])
         SDL_Log("Couldn't create window and renderer: %s", SDL_GetError());
         return SDL_APP_FAILURE;
     }
+
+    SDL_SetRenderDrawColor(renderer, 0, 0, 0, 255);
+    SDL_RenderClear(renderer);
+    for (int i = 0; i < DISPLAY_HEIGHT * DISPLAY_WIDTH; i++) {
+        SDL_SetRenderDrawColor(renderer, 255, 255,255, 255);
+        SDL_RenderFillRect(renderer, &_display.pixels[i]);
+    }
+    SDL_RenderPresent(renderer);
     return SDL_APP_CONTINUE;
 }
 
 /* This function runs when a new event (mouse input, keypresses, etc) occurs. */
 SDL_AppResult SDL_AppEvent(void *appstate, SDL_Event *event)
 {
-    if (event->type == SDL_EVENT_KEY_DOWN ||
+    const bool *key_states = SDL_GetKeyboardState(NULL);
+    if (key_states[SDL_SCANCODE_ESCAPE] ||
         event->type == SDL_EVENT_QUIT) {
         return SDL_APP_SUCCESS;  /* end the program, reporting success to the OS. */
     }
@@ -255,20 +303,16 @@ SDL_AppResult SDL_AppIterate(void *appstate)
 {
     unsigned int currentTime = SDL_GetTicks();
 
-    /* Draw the pixels*/
-    SDL_SetRenderDrawColor(renderer, 0, 0, 0, 255);
-    SDL_RenderClear(renderer);
-    for (int i = 0; i < DISPLAY_HEIGHT * DISPLAY_WIDTH; i++) {
-        SDL_SetRenderDrawColor(renderer, 255, 255,255, 255);
-        SDL_RenderFillRect(renderer, &_display.pixels[i]);
-    }
-    SDL_RenderPresent(renderer);
+    const uint16_t inst = fetchInstruction();
+
+    decode_executeInstruction(inst);
+
+    render();
 
     execTime = SDL_GetTicks() - currentTime;
     if (execDealy > execTime) {
         sleep_ms(execDealy - execTime);
     }
-
     return SDL_APP_CONTINUE;
 }
 
