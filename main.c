@@ -1,4 +1,15 @@
 #define SDL_MAIN_USE_CALLBACKS 1  /* use the callbacks instead of main() */
+#include <stdio.h>
+#ifdef _WIN32
+  #include <windows.h>
+  void sleep_ms(unsigned ms) { Sleep(ms); }
+#else
+#include <time.h>
+void sleep_ms(unsigned ms) {
+      struct timespec ts = { ms / 1000, (ms % 1000) * 1000000L };
+      nanosleep(&ts, NULL);
+  }
+#endif
 #include <SDL3/SDL.h>
 #include <SDL3/SDL_main.h>
 
@@ -12,12 +23,14 @@
  */
 
 #define FONTSET_START 0x50 // this is a weird standard, you can put the fonts kinda wherever you like
-#define STACK_MAX 32 // More than this and: "Nice stackoverflow. Nerd."
+#define PROGRAM_START 0x200 // this is where the chip 8 is expecting to have a program loaded
+#define STACK_MAX 16 // More than this and: "Nice stackoverflow. Nerd."
 #define RAM_MAX 4096 // 4kbs of memory, pretty much nothing
 #define DISPLAY_WIDTH 64
 #define DISPLAY_HEIGHT 32
 #define PIXEL_SIZE 16 // since the pixel is a square the w and h is the same.
 #define FONTSET_SIZE 80
+#define CLOCK_TICKS_PER_SECOND 700
 
 #define FREE_ARRAY(type, pointer, oldCount) \
 reallocate(pointer, sizeof(type) * (oldCount), 0)
@@ -54,17 +67,29 @@ static const uint8_t chip8_fontset[FONTSET_SIZE] = {
  */
 
 typedef struct {
-    uint16_t* i; // index register
-    uint16_t* pc; // program counter
+    // i and pc cannot be counter, since some instructions treat them as numbers, like jump, that
+    // will set pc to 0xNNN making the program to just jump to that memory location.
+    uint16_t i; // index register
+    uint16_t pc; // program counter
     uint16_t stack[STACK_MAX]; // stack for subroutines and functions
     uint16_t* stackTop; // we point at the position past the top, that way we can say: point -> index 0 = empty
     uint8_t memory[RAM_MAX]; // this is the ram memory
-} chip_8;
+    // this will not dealy a thing... false advertising... is just that some programs use this as information
+    // for custom program logic...
+    uint8_t delayTimer;
+    uint8_t soundTimer;
+    uint8_t V[16];
+} Chip_8;
 
 
 typedef struct {
     SDL_FRect pixels[DISPLAY_HEIGHT * DISPLAY_WIDTH]; // this is the resolution of the display
-} display;
+} Display;
+
+
+typedef enum {
+    JUMP = 0x00E0,
+} Instructions;
 
 /* ⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀
 ⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠘⠿⣿⣿⣿⡇⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠻⢿⣿⣿⣿⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠘⠿⣿⣿⣿⣿⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀
@@ -85,8 +110,8 @@ typedef struct {
 
 static SDL_Window *window = NULL;
 static SDL_Renderer *renderer = NULL;
-display _display;
-chip_8 chip8;
+Display _display;
+Chip_8 chip8;
 
 /*⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀
 ⠀⠀⠀⠀⠀⠀⠀⠘⠿⣿⣿⣿⣿⠀⠀⠀⢀⣾⣿⣿⡆⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠘⠿⣿⣿⣿⣿⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀
@@ -135,9 +160,50 @@ void initDisplay() {
 ⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠈⠉⠉⠉⠉⠉⠉⠉⠁⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀
 */
 
-/*This is how we set fonts in the emulated memory RAM*/
-void load_fontset(uint8_t* memory[]) {
-    mempcpy(&memory[FONTSET_START], chip8_fontset, FONTSET_SIZE);
+void initChip8() {
+    // zero everything: registers, stack, memory, timers
+    memset(&chip8, 0, sizeof(chip8));
+
+    chip8.i = 0;
+    chip8.pc = PROGRAM_START;      // ROMs are loaded at 0x200
+    chip8.stackTop = chip8.stack;  // empty stack
+    chip8.delayTimer = 0;
+    chip8.soundTimer = 0;
+
+    mempcpy(&chip8.memory[FONTSET_START], chip8_fontset, FONTSET_SIZE);
+}
+
+static void loadROM(const char* path) {
+    // we open the file, the pointer is at the beginning
+    // we are reading just bytes with the rb mode
+    FILE* file = fopen(path, "rb");
+
+    fseek(file, 0L, SEEK_END); // we move the pointer to the end
+
+    if (file == NULL) {
+        fprintf(stderr, "Could not open file \"%s\".\n", path);
+        exit(74);
+    }
+
+    size_t rom = ftell(file); // then we ask how many bytes exist from the end to the beginning
+
+    // we need to see if the RAM fits in our RAM
+    if (rom > (RAM_MAX - PROGRAM_START)) {
+        fprintf(stderr, "Not enough memory in RAM for this ROM \"%s\".\n", path);
+        exit(74);
+    }
+
+    rewind(file); // we move the pointer again to the beginning
+
+    // and we read the file in one go and store it in the emulated memory
+    size_t bytesRead = fread(&chip8.memory[PROGRAM_START], sizeof(uint8_t), rom, file);
+
+    if (bytesRead < rom) {
+        fprintf(stderr, "Could not read file \"%s\".\n", path);
+        exit(74);
+    }
+
+    fclose(file);
 }
 
 /*⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀
@@ -154,7 +220,14 @@ void load_fontset(uint8_t* memory[]) {
 /* This function runs once at startup. */
 SDL_AppResult SDL_AppInit(void **appstate, int argc, char *argv[])
 {
+    initChip8();
     initDisplay();
+
+    // this is funny, the chip-8 will modify this memory, because it will be loaded in the emulated memory that is
+    // actually writable. So, the name "read-only memory" (ROM) does not apply here... but we use it because
+    // is kind of a standard name for this kind of memory on emulators I guess
+    loadROM("C:\\Users\\augus\\Desktop\\Patio\\Codigos\\8-bit-chip-emulator\\roms\\IBM Logo.ch8");
+
     /* Create the window */
     if (!SDL_CreateWindowAndRenderer("Hello World", DISPLAY_WIDTH * PIXEL_SIZE, DISPLAY_HEIGHT * PIXEL_SIZE, SDL_WINDOW_EXTERNAL, &window, &renderer)) {
         SDL_Log("Couldn't create window and renderer: %s", SDL_GetError());
@@ -173,13 +246,14 @@ SDL_AppResult SDL_AppEvent(void *appstate, SDL_Event *event)
     return SDL_APP_CONTINUE;
 }
 
+// Variables to get the right chip-8 timing
+unsigned long execTime = 0;
+unsigned long execDealy = 1000 / CLOCK_TICKS_PER_SECOND;
+
 /* This function runs once per frame, and is the heart of the program. */
 SDL_AppResult SDL_AppIterate(void *appstate)
 {
-    const char *message = "I have control!";
-    int w = 0, h = 0;
-    float x = 0, y = 0;
-    const float scale = 4.0f;
+    unsigned int currentTime = SDL_GetTicks();
 
     /* Draw the pixels*/
     SDL_SetRenderDrawColor(renderer, 0, 0, 0, 255);
@@ -190,10 +264,16 @@ SDL_AppResult SDL_AppIterate(void *appstate)
     }
     SDL_RenderPresent(renderer);
 
+    execTime = SDL_GetTicks() - currentTime;
+    if (execDealy > execTime) {
+        sleep_ms(execDealy - execTime);
+    }
+
     return SDL_APP_CONTINUE;
 }
 
 /* This function runs once at shutdown. */
 void SDL_AppQuit(void *appstate, SDL_AppResult result)
 {
+
 }
