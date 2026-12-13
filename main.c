@@ -30,7 +30,11 @@ void sleep_ms(unsigned ms) {
 #define DISPLAY_HEIGHT 32
 #define PIXEL_SIZE 16 // since the pixel is a square the w and h is the same.
 #define FONTSET_SIZE 80
-#define CLOCK_TICKS_PER_SECOND 700.0
+#define CLOCK_TICKS_PER_SECOND 500
+#define ROM_PATH "C:\\Users\\augus\\Desktop\\Patio\\Codigos\\8-bit-chip-emulator\\roms\\test_opcode.ch8"
+
+//debug
+//#define DEBUG
 
 #define FREE_ARRAY(type, pointer, oldCount) \
 reallocate(pointer, sizeof(type) * (oldCount), 0)
@@ -94,10 +98,15 @@ typedef enum {
     CLEAR_DISPLAY = 0x00E0,
     RETURN = 0x00EE,
     JUMP = 0x1,
+    CALL = 0x2,
     SET = 0x6,
     ADD = 0x7,
     SET_INDEX = 0xA,
     DRAW_DISPLAY = 0xD,
+    SKIP_IF_EQUALS = 0x3,
+    SKIP_IF_NOT_EQUALS = 0x4,
+    SKIP_IF_XY_EQUALS = 0x5,
+    SKIP_IF_XY_NOT_EQUALS = 0x9,
 } Instructions;
 
 /* ⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀
@@ -192,17 +201,46 @@ void render() {
 ⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠈⠉⠉⠉⠉⠉⠉⠉⠁⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀
 */
 
+void printInstErr(uint16_t inst) {
+    printf("Invalid instruction or not implemented: 0x%04X\n", inst);
+}
+
+void push(const uint16_t address) {
+    // this is saving the value at the top of the stack
+    // REMEMBER: we are pointing to the next available space in the stack-array with the stackTop pinter always
+    *chip8.stackTop = address;
+
+    // now we increment the pointer to the next empty slot of the stack-array
+    // the next time this function will be executed we will be saving somthing here
+    // with the above instruction
+    chip8.stackTop++;
+}
+
+uint16_t pop() {
+    // we return the pointer to the most recent used slot in the stack-array
+    chip8.stackTop--;
+
+    // we return the 16 byte value. We don't need to delete the value, moving the stack top pointer down is enough
+    // to say that the value is no longer in use
+    return *chip8.stackTop;
+}
+
+// We point the top of the stack to the beginning of our stack memory
+// point to an item inside a array using a pointer is faster than consulting the array
+void resetStack() {
+    chip8.stackTop = chip8.stack;
+}
+
 void initChip8() {
     // zero everything: registers, stack, memory, timers
     memset(&chip8, 0, sizeof(chip8));
 
     chip8.i = 0;
     chip8.pc = PROGRAM_START;      // ROMs are loaded at 0x200
-    chip8.stackTop = chip8.stack;  // empty stack
+    resetStack();
     chip8.delayTimer = 0;
     chip8.soundTimer = 0;
-
-    mempcpy(&chip8.memory[FONTSET_START], chip8_fontset, FONTSET_SIZE);
+    mempcpy(&chip8.memory[400], chip8_fontset, sizeof(chip8_fontset));
 }
 
 static void loadROM(const char* path) {
@@ -238,6 +276,12 @@ static void loadROM(const char* path) {
     fclose(file);
 }
 
+// a little bit of forward declaration over here and over there... Do I need to start creating headers
+// at this point? nah...
+#ifdef DEBUG
+void debug_record_fetch(uint16_t pc, uint16_t opcode);
+#endif
+
 // fetch stage, we take 2 bytes from the memory and we return the 16 bits instruction, then we increase the PC by
 // 2 (this should be the only place where the increment should happen)
 uint16_t fetchInstruction() {
@@ -246,6 +290,7 @@ uint16_t fetchInstruction() {
         fprintf(stderr, "Program Counter out of bounds, nerd: 0x%04X\n", chip8.pc);
         exit(1);
     }
+
     /*
     0x00A2  →  0000 0000 1010 0010
     << 8
@@ -256,6 +301,9 @@ uint16_t fetchInstruction() {
     = 1010 0010 1111 0000     (0xA2F0)
      */
     const uint16_t instruction = (chip8.memory[chip8.pc] << 8) | chip8.memory[chip8.pc + 1];
+#ifdef DEBUG
+    debug_record_fetch(chip8.pc, instruction);
+#endif
     chip8.pc += 2;
     return instruction;
 }
@@ -263,18 +311,59 @@ uint16_t fetchInstruction() {
 bool test =  false;
 
 void decode_executeInstruction(const uint16_t inst) {
-    if (inst == CLEAR_DISPLAY) {
-        SDL_SetRenderDrawColor(renderer, 0, 0, 0, 255);
-        return;
-    }
-
-    if (inst == RETURN) {
-        // to be implemented
+    // 16 bytes instructions
+    // here instead of doing a break; we do a return; since we don't need to continue with the function execution
+    // after executing the instruction
+    switch (inst) {
+        case CLEAR_DISPLAY: {
+            SDL_SetRenderDrawColor(renderer, 0, 0, 0, 255);
+            return;
+        }
+        case RETURN: {
+            chip8.pc = pop();
+            return;
+        }
+        default :
+            {// do nothing here, just continue, we handle the error in the next switch
+            }
     }
 
     uint8_t firstNibble = (inst & 0xF000) >> 12;
     switch (firstNibble) {
+        case SKIP_IF_EQUALS: {
+            if (chip8.V[(inst & 0x0F00) >> 8] == (inst & 0x00FF)) {
+                // we don't save the instruction anywhere, we just call this so we skip the instruction
+                fetchInstruction();
+            }
+            break;
+        }
+        case SKIP_IF_NOT_EQUALS: {
+            if (chip8.V[(inst & 0x0F00) >> 8] != (inst & 0x00FF)) {
+                // we don't save the instruction anywhere, we just call this so we skip the instruction
+                fetchInstruction();
+            }
+            break;
+        }
+        case SKIP_IF_XY_EQUALS: {
+            if (chip8.V[(inst & 0x0F00) >> 8] == (chip8.V[(inst & 0x00F0) >> 4])) {
+                // we don't save the instruction anywhere, we just call this so we skip the instruction
+                fetchInstruction();
+            }
+            break;
+        }
+        case SKIP_IF_XY_NOT_EQUALS: {
+            if (chip8.V[(inst & 0x0F00) >> 8] != (chip8.V[(inst & 0x00F0) >> 4])) {
+                // we don't save the instruction anywhere, we just call this so we skip the instruction
+                fetchInstruction();
+            }
+            break;
+        }
         case JUMP: {
+            chip8.pc = inst & 0x0FFF;
+            break;
+        }
+        case CALL: {
+            push(chip8.pc);
             chip8.pc = inst & 0x0FFF;
             break;
         }
@@ -320,7 +409,7 @@ void decode_executeInstruction(const uint16_t inst) {
                     {
                         _display.pixels[y * DISPLAY_WIDTH + x].isOn = false;
                         chip8.V[0xF] = 1;
-                    }else if (((nByte >> (7 - j)) & 1) == 1 && !_display.pixels[y * DISPLAY_WIDTH + x].isOn) {
+                    }else if (((nByte >> (7 - j)) & 1) == 1 && !(_display.pixels[y * DISPLAY_WIDTH + x].isOn)) {
                         _display.pixels[y * DISPLAY_WIDTH + x].isOn = true;
                     }
                     x++;
@@ -331,8 +420,66 @@ void decode_executeInstruction(const uint16_t inst) {
 
             break;
         }
+        default: printInstErr(inst);
     }
 }
+
+
+/*⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀
+⠀⠀⠀⠀⠀⠀⠀⠀⢠⣤⣤⣴⣶⣶⣶⡆⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⢠⣤⣤⣶⣶⣶⣶⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀
+⠀⠀⠀⠀⠀⠀⠀⠀⠀⠈⠙⣿⣿⣿⣿⡇⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠈⢹⣿⣿⣿⣿⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀
+⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⢹⣿⣿⣿⡇⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⣿⣿⣿⣿⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀
+⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⢸⣿⣿⣿⡇⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⣿⣿⣿⣿⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀
+⠀⠀⠀⠀⢀⣤⣶⣶⣶⣶⣤⣼⣿⣿⣿⡇⠀⠀⠀⠀⠀⣀⣤⣶⠶⢶⣶⣦⣄⡀⠀⠀⠀⠀⣿⣿⣿⣿⢀⣤⣶⣶⣶⣦⣄⠀⠀⠀⣠⣤⣤⣤⣴⣶⠀⠀⢠⣤⣤⣤⣤⣶⡆⠀⠀⠀⠀⢀⣠⣴⣶⠶⢶⣶⣦⣤⣤⣤⣤⡄
+⠀⠀⠀⣴⣿⣿⣿⠋⠀⠀⠙⣿⣿⣿⣿⡇⠀⠀⠀⢀⣾⣿⣿⠇⠀⠀⢹⣿⣿⣿⡄⠀⠀⠀⣿⣿⣿⣿⠟⠛⠛⢿⣿⣿⣿⣷⡀⠀⠈⠙⣿⣿⣿⣿⠀⠀⠈⠉⢻⣿⣿⣿⡇⠀⠀⠀⣰⣿⣿⣿⠃⠀⠀⢻⣿⣿⣿⡉⠉⠁
+⠀⠀⣸⣿⣿⣿⡏⠀⠀⠀⠀⢸⣿⣿⣿⡇⠀⠀⢀⣾⣿⣿⣿⠀⠀⠀⢸⣿⣿⣿⣿⠀⠀⠀⣿⣿⣿⣿⠀⠀⠀⠀⢻⣿⣿⣿⣧⠀⠀⠀⣿⣿⣿⣿⠀⠀⠀⠀⢸⣿⣿⣿⡇⠀⠀⠀⣿⣿⣿⣿⠀⠀⠀⢸⣿⣿⣿⡇⠀⠀
+⠀⠀⣿⣿⣿⣿⡇⠀⠀⠀⠀⢸⣿⣿⣿⡇⠀⠀⢸⣿⣿⣿⣿⠶⠶⠶⠾⠿⠿⠿⠿⠀⠀⠀⣿⣿⣿⣿⠀⠀⠀⠀⢸⣿⣿⣿⣿⠀⠀⠀⣿⣿⣿⣿⠀⠀⠀⠀⢸⣿⣿⣿⡇⠀⠀⠀⢻⣿⣿⣿⡀⠀⠀⣸⣿⣿⣿⠇⠀⠀
+⠀⠀⣿⣿⣿⣿⡄⠀⠀⠀⠀⢸⣿⣿⣿⡇⠀⠀⢸⣿⣿⣿⣿⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⣿⣿⣿⣿⠀⠀⠀⠀⢀⣿⣿⣿⣿⠀⠀⠀⣿⣿⣿⣿⠀⠀⠀⠀⢸⣿⣿⣿⡇⠀⠀⠀⠀⠙⠿⣿⣷⣤⣴⣿⡿⠟⠁⠀⠀⠀
+⠀⠀⢿⣿⣿⣿⡇⠀⠀⠀⠀⢸⣿⣿⣿⡇⠀⠀⠘⣿⣿⣿⣿⡄⠀⠀⠀⠀⠀⠀⣀⠀⠀⠀⣿⣿⣿⣿⠀⠀⠀⠀⢸⣿⣿⣿⡿⠀⠀⠀⣿⣿⣿⣿⡀⠀⠀⠀⢸⣿⣿⣿⡇⠀⠀⠀⠀⣴⣾⡏⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀
+⠀⠀⠈⢿⣿⣿⣿⣄⠀⠀⣀⣾⣿⣿⣿⣇⠀⠀⠀⠹⣿⣿⣿⣷⣄⡀⠀⠀⣀⣴⡿⠁⠀⠀⣿⣿⣿⣿⠀⠀⠀⠀⣼⣿⣿⡿⠁⠀⠀⠀⢸⣿⣿⣿⣧⣀⢀⣠⣾⣿⣿⣿⣧⡀⠀⠀⠸⣿⣿⣿⣶⣶⣶⣶⣶⣶⣤⣀⠀⠀
+⠀⠀⠀⠈⠻⢿⣿⣿⣿⡿⠛⠹⠿⠿⠿⠿⠿⠇⠀⠀⠈⠻⢿⣿⣿⣿⣿⣿⠿⠋⠀⠀⠀⢠⣿⠟⠙⠿⣷⣤⣤⣾⣿⠿⠋⠀⠀⠀⠀⠀⠀⠻⣿⣿⣿⣿⡿⠋⠸⠿⠿⠿⠿⠿⠇⠀⠀⠙⢿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣧⠀
+⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠁⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⢠⣶⣿⣿⡟⠀⠀⠀⠈⠉⢻⣿⣿⣿⠇
+⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⢸⣿⣿⣿⡄⠀⠀⠀⠀⠀⢸⣿⣿⡿⠀
+⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠈⠻⢿⣿⣿⣦⣤⣤⣤⣴⣿⠿⠋⠀⠀
+⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠉⠉⠉⠁⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀
+ */
+
+#ifdef DEBUG
+static uint16_t last_pc = 0;
+static uint16_t last_opcode = 0;
+void debug_record_fetch(uint16_t pc, uint16_t opcode)
+{
+    last_pc = pc;
+    last_opcode = opcode;
+}
+
+// Call once at startup: clear the whole screen and hide the cursor
+void debug_init(void)
+{
+    printf("\033[2J\033[?25l");
+    fflush(stdout);
+}
+
+void debug_print_state(void)
+{
+    // Move the cursor to the top-left corner. Don't clear the screen
+    // first: the output is always the same width, so it overwrites itself
+    printf("\033[H");
+
+    printf("=== CHIP-8 STATE ===\n\n");
+    printf("PC: 0x%04X    I: 0x%04X\n", chip8.pc, chip8.i);
+    printf("Last: [0x%04X] 0x%04X\n\n", last_pc, last_opcode);
+
+    for (int i = 0; i < 16; i++) {
+        printf("V%X: 0x%02X (%3u)", i, chip8.V[i], chip8.V[i]);
+        printf((i % 4 == 3) ? "\n" : "    ");
+    }
+
+    // Clear anything left below (in case something else printed)
+    printf("\033[J");
+    fflush(stdout);
+}
+#endif
 
 /*⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀
 ⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠘⢿⣿⣿⡇⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀
@@ -348,13 +495,17 @@ void decode_executeInstruction(const uint16_t inst) {
 /* This function runs once at startup. */
 SDL_AppResult SDL_AppInit(void **appstate, int argc, char *argv[])
 {
+#ifdef DEBUG
+    debug_init();
+#endif
+
     initChip8();
     initDisplay();
 
     // this is funny, the chip-8 will modify this memory, because it will be loaded in the emulated memory that is
     // actually writable. So, the name "read-only memory" (ROM) does not apply here... but we use it because
     // is kind of a standard name for this kind of memory on emulators I guess
-    loadROM("C:\\Users\\augus\\Desktop\\Patio\\Codigos\\8-bit-chip-emulator\\roms\\IBM Logo.ch8");
+    loadROM(ROM_PATH);
 
     /* Create the window */
     if (!SDL_CreateWindowAndRenderer("8-bit chip emulator", DISPLAY_WIDTH * PIXEL_SIZE, DISPLAY_HEIGHT * PIXEL_SIZE, SDL_WINDOW_EXTERNAL, &window, &renderer)) {
@@ -362,12 +513,6 @@ SDL_AppResult SDL_AppInit(void **appstate, int argc, char *argv[])
         return SDL_APP_FAILURE;
     }
 
-    /*SDL_SetRenderDrawColor(renderer, 0, 0, 0, 255);
-    SDL_RenderClear(renderer);
-    for (int i = 0; i < DISPLAY_HEIGHT * DISPLAY_WIDTH; i++) {
-        SDL_SetRenderDrawColor(renderer, 255, 255,255, 255);
-        SDL_RenderFillRect(renderer, &_display.pixels[i]);
-    }*/
     SDL_RenderPresent(renderer);
     return SDL_APP_CONTINUE;
 }
@@ -395,6 +540,10 @@ SDL_AppResult SDL_AppIterate(void *appstate)
     const uint16_t inst = fetchInstruction();
 
     decode_executeInstruction(inst);
+
+#ifdef DEBUG
+    debug_print_state();
+#endif
 
     render();
 
